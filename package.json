@@ -1,0 +1,164 @@
+{
+  "name": "gcevm",
+  "displayName": "gcevm",
+  "description": "Manage Google Compute Virtual Machines",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "gcevm-explorer",
+          "title": "GCE VM Manager",
+          "icon": "resources/vm-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "gcevm-explorer": [
+        {
+          "id": "gcevmView",
+          "name": "Virtual Machines"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "gcevm.helloWorld",
+        "title": "Hello World"
+      },
+      {
+        "command": "gcevm.showVMView",
+        "title": "Virtual Machines",
+        "icon": "$(server)"
+      },
+      {
+        "command": "gcevm.showTemplateView",
+        "title": "Templates",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "gcevm.refreshVMs",
+        "title": "Refresh VMs",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "gcevm.launchVM",
+        "title": "Launch VM",
+        "icon": "$(play)"
+      },
+      {
+        "command": "gcevm.pauseVM",
+        "title": "Pause VM",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "gcevm.stopVM",
+        "title": "Stop VM",
+        "icon": "$(stop)"
+      },
+      {
+        "command": "gcevm.addTemplate",
+        "title": "Add Template",
+        "icon": "$(add)"
+      },
+      {
+        "command": "gcevm.editTemplate",
+        "title": "Edit Template",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "gcevm.deleteTemplate",
+        "title": "Delete Template",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "gcevm.assignTemplate",
+        "title": "Assign Template",
+        "icon": "$(link)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "gcevm.showVMView",
+          "when": "view == gcevmView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gcevm.showTemplateView",
+          "when": "view == gcevmView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "gcevm.refreshVMs",
+          "when": "view == gcevmView && gcevm.currentView == vm",
+          "group": "navigation@3"
+        },
+        {
+          "command": "gcevm.addTemplate",
+          "when": "view == gcevmView && gcevm.currentView == template",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "gcevm.assignTemplate",
+          "when": "view == gcevmView && gcevm.currentView == vm && viewItem == stoppedVM",
+          "group": "inline@1"
+        },
+        {
+          "command": "gcevm.launchVM",
+          "when": "view == gcevmView && gcevm.currentView == vm && (viewItem == stoppedVM || viewItem == pausedVM)",
+          "group": "inline@2"
+        },
+        {
+          "command": "gcevm.pauseVM",
+          "when": "view == gcevmView && gcevm.currentView == vm && viewItem == runningVM",
+          "group": "inline@3"
+        },
+        {
+          "command": "gcevm.stopVM",
+          "when": "view == gcevmView && gcevm.currentView == vm && viewItem == runningVM",
+          "group": "inline@4"
+        },
+        {
+          "command": "gcevm.editTemplate",
+          "when": "view == gcevmView && gcevm.currentView == template && viewItem == template",
+          "group": "inline@1"
+        },
+        {
+          "command": "gcevm.deleteTemplate",
+          "when": "view == gcevmView && gcevm.currentView == template && viewItem == template",
+          "group": "inline@2"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "22.x",
+    "@types/vscode": "^1.105.0",
+    "@typescript-eslint/eslint-plugin": "^8.45.0",
+    "@typescript-eslint/parser": "^8.45.0",
+    "@vscode/test-cli": "^0.0.11",
+    "@vscode/test-electron": "^2.5.2",
+    "eslint": "^9.36.0",
+    "typescript": "^5.9.3"
+  }
+}
