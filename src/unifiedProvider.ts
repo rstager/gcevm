@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
-import { GCEVMProvider, VMItem, VMDetailItem } from './gcevmProvider';
+import { GCEVMProvider, VMItem, VMDetailItem, WelcomeItem } from './gcevmProvider';
 import { TemplateProvider, TemplateItem, TemplateDetailItem, MachineTemplate } from './templateProvider';
 
-type TreeItem = VMItem | VMDetailItem | TemplateItem | TemplateDetailItem;
+type TreeItem = VMItem | VMDetailItem | WelcomeItem | TemplateItem | TemplateDetailItem;
 
 export class UnifiedProvider implements vscode.TreeDataProvider<TreeItem> {
     private _onDidChangeTreeData: vscode.EventEmitter<TreeItem | undefined | null | void> = new vscode.EventEmitter<TreeItem | undefined | null | void>();
@@ -12,9 +12,9 @@ export class UnifiedProvider implements vscode.TreeDataProvider<TreeItem> {
     private vmProvider: GCEVMProvider;
     private templateProvider: TemplateProvider;
 
-    constructor() {
+    constructor(context: vscode.ExtensionContext) {
         this.vmProvider = new GCEVMProvider();
-        this.templateProvider = new TemplateProvider();
+        this.templateProvider = new TemplateProvider(context);
 
         // Subscribe to provider changes
         this.vmProvider.onDidChangeTreeData(() => {
@@ -33,8 +33,8 @@ export class UnifiedProvider implements vscode.TreeDataProvider<TreeItem> {
         return this.vmProvider;
     }
 
-    getRunningAndPausedCount(): number {
-        return this.vmProvider.getRunningAndPausedCount();
+    async getRunningAndPausedCount(): Promise<number> {
+        return await this.vmProvider.getRunningAndPausedCount();
     }
 
     switchToVMView(): void {
@@ -47,9 +47,9 @@ export class UnifiedProvider implements vscode.TreeDataProvider<TreeItem> {
         this._onDidChangeTreeData.fire();
     }
 
-    refresh(): void {
+    async refresh(fullScan: boolean = false): Promise<void> {
         if (this.currentMode === 'vm') {
-            this.vmProvider.refresh();
+            await this.vmProvider.refresh(fullScan);
         } else {
             this.templateProvider.refresh();
         }

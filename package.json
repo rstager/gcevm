@@ -12,6 +12,21 @@
   "activationEvents": [],
   "main": "./out/extension.js",
   "contributes": {
+    "configuration": {
+      "title": "GCE VM Manager",
+      "properties": {
+        "gcevm.projectId": {
+          "type": "string",
+          "default": "",
+          "description": "Google Cloud Project ID for managing VMs"
+        },
+        "gcevm.defaultZone": {
+          "type": "string",
+          "default": "us-west1-b",
+          "description": "Default zone for VM operations"
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [
         {
@@ -33,6 +48,26 @@
       {
         "command": "gcevm.helloWorld",
         "title": "Hello World"
+      },
+      {
+        "command": "gcevm.openSettings",
+        "title": "GCE: Open Settings",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "gcevm.setupCredentials",
+        "title": "GCE: Set up Google Cloud credentials",
+        "icon": "$(key)"
+      },
+      {
+        "command": "gcevm.clearCredentials",
+        "title": "GCE: Clear stored credentials",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "gcevm.fullScan",
+        "title": "GCE: Full Disk Scan",
+        "icon": "$(search)"
       },
       {
         "command": "gcevm.showVMView",
@@ -62,7 +97,7 @@
       {
         "command": "gcevm.stopVM",
         "title": "Stop VM",
-        "icon": "$(stop)"
+        "icon": "$(stop-circle)"
       },
       {
         "command": "gcevm.addTemplate",
@@ -103,6 +138,11 @@
           "group": "navigation@3"
         },
         {
+          "command": "gcevm.openSettings",
+          "when": "view == gcevmView && gcevm.currentView == vm",
+          "group": "navigation@4"
+        },
+        {
           "command": "gcevm.addTemplate",
           "when": "view == gcevmView && gcevm.currentView == template",
           "group": "navigation@3"
@@ -121,12 +161,12 @@
         },
         {
           "command": "gcevm.pauseVM",
-          "when": "view == gcevmView && gcevm.currentView == vm && viewItem == runningVM",
+          "when": "view == gcevmView && gcevm.currentView == vm && (viewItem == runningVM || viewItem == runningVMWithGPU)",
           "group": "inline@3"
         },
         {
           "command": "gcevm.stopVM",
-          "when": "view == gcevmView && gcevm.currentView == vm && viewItem == runningVM",
+          "when": "view == gcevmView && gcevm.currentView == vm && (viewItem == runningVM || viewItem == runningVMWithGPU || viewItem == pausedVM)",
           "group": "inline@4"
         },
         {
@@ -160,5 +200,9 @@
     "@vscode/test-electron": "^2.5.2",
     "eslint": "^9.36.0",
     "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@google-cloud/compute": "^6.4.0",
+    "googleapis": "^164.1.0"
   }
 }

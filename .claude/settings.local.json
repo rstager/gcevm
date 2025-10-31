@@ -4,7 +4,8 @@
       "Bash(npm run compile:*)",
       "Bash(npm install:*)",
       "Bash(npm uninstall:*)",
-      "Read(//c/Users/roger/OneDrive/Documents/repos/gcevm/**)"
+      "Read(//c/Users/roger/OneDrive/Documents/repos/gcevm/**)",
+      "Bash(find:*)"
     ],
     "deny": [],
     "ask": []

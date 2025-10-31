@@ -15,52 +15,96 @@ export function generateTemplateName(template: MachineTemplate): string {
     return template.machineType;
 }
 
-// Mutable template data
-let MACHINE_TEMPLATES: MachineTemplate[] = [
-    {
-        machineType: 'n1-standard-1'
-    },
-    {
-        machineType: 'n1-standard-2'
-    },
-    {
-        machineType: 'n1-standard-4',
-        gpuType: 'nvidia-tesla-t4',
-        gpuCount: 1
-    }
+// Default templates - used when no saved templates exist
+const DEFAULT_TEMPLATES: MachineTemplate[] = [
+    // General purpose - no GPU
+    { machineType: 'n1-standard-1' },
+    { machineType: 'n1-standard-2' },
+    { machineType: 'n1-standard-4' },
+    { machineType: 'n1-standard-8' },
+
+    // High CPU - no GPU
+    { machineType: 'n2-highcpu-4' },
+    { machineType: 'n2-highcpu-8' },
+
+    // High memory - no GPU
+    { machineType: 'n2-highmem-4' },
+    { machineType: 'n2-highmem-8' },
+
+    // GPU instances - T4 (good for ML inference)
+    { machineType: 'n1-standard-4', gpuType: 'nvidia-tesla-t4', gpuCount: 1 },
+    { machineType: 'n1-standard-8', gpuType: 'nvidia-tesla-t4', gpuCount: 1 },
+
+    // GPU instances - V100 (good for ML training)
+    { machineType: 'n1-standard-8', gpuType: 'nvidia-tesla-v100', gpuCount: 1 },
+    { machineType: 'n1-standard-16', gpuType: 'nvidia-tesla-v100', gpuCount: 2 },
 ];
 
 export class TemplateProvider implements vscode.TreeDataProvider<TemplateItem | TemplateDetailItem> {
+    private static readonly STORAGE_KEY = 'gcevm.machineTemplates';
     private _onDidChangeTreeData: vscode.EventEmitter<TemplateItem | TemplateDetailItem | undefined | null | void> = new vscode.EventEmitter<TemplateItem | TemplateDetailItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<TemplateItem | TemplateDetailItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
-    constructor() {}
+    private context: vscode.ExtensionContext;
+    private templates: MachineTemplate[] = [];
+
+    constructor(context: vscode.ExtensionContext) {
+        this.context = context;
+        this.loadTemplates();
+    }
+
+    /**
+     * Load templates from persistent storage or use defaults
+     */
+    private loadTemplates(): void {
+        const stored = this.context.globalState.get<MachineTemplate[]>(TemplateProvider.STORAGE_KEY);
+        if (stored && stored.length > 0) {
+            this.templates = stored;
+            console.log(`TemplateProvider: Loaded ${this.templates.length} templates from storage`);
+        } else {
+            // No saved templates, use defaults
+            this.templates = [...DEFAULT_TEMPLATES];
+            this.saveTemplates();
+            console.log(`TemplateProvider: Initialized with ${this.templates.length} default templates`);
+        }
+    }
+
+    /**
+     * Save templates to persistent storage
+     */
+    private saveTemplates(): void {
+        this.context.globalState.update(TemplateProvider.STORAGE_KEY, this.templates);
+        console.log(`TemplateProvider: Saved ${this.templates.length} templates to storage`);
+    }
 
     refresh(): void {
         this._onDidChangeTreeData.fire();
     }
 
     addTemplate(template: MachineTemplate): void {
-        MACHINE_TEMPLATES.push(template);
+        this.templates.push(template);
+        this.saveTemplates();
         this.refresh();
     }
 
     updateTemplate(index: number, newTemplate: MachineTemplate): void {
-        if (index >= 0 && index < MACHINE_TEMPLATES.length) {
-            MACHINE_TEMPLATES[index] = newTemplate;
+        if (index >= 0 && index < this.templates.length) {
+            this.templates[index] = newTemplate;
+            this.saveTemplates();
             this.refresh();
         }
     }
 
     deleteTemplate(index: number): void {
-        if (index >= 0 && index < MACHINE_TEMPLATES.length) {
-            MACHINE_TEMPLATES.splice(index, 1);
+        if (index >= 0 && index < this.templates.length) {
+            this.templates.splice(index, 1);
+            this.saveTemplates();
             this.refresh();
         }
     }
 
     getTemplateIndex(template: MachineTemplate): number {
-        return MACHINE_TEMPLATES.findIndex(t =>
+        return this.templates.findIndex(t =>
             t.machineType === template.machineType &&
             t.gpuType === template.gpuType &&
             t.gpuCount === template.gpuCount
@@ -68,8 +112,8 @@ export class TemplateProvider implements vscode.TreeDataProvider<TemplateItem | 
     }
 
     getTemplate(index: number): MachineTemplate | undefined {
-        if (index >= 0 && index < MACHINE_TEMPLATES.length) {
-            return MACHINE_TEMPLATES[index];
+        if (index >= 0 && index < this.templates.length) {
+            return this.templates[index];
         }
         return undefined;
     }
@@ -81,7 +125,7 @@ export class TemplateProvider implements vscode.TreeDataProvider<TemplateItem | 
     getChildren(element?: TemplateItem | TemplateDetailItem): Thenable<(TemplateItem | TemplateDetailItem)[]> {
         if (!element) {
             // Root level - show templates
-            const templateItems = MACHINE_TEMPLATES.map((template, index) => new TemplateItem(template, index));
+            const templateItems = this.templates.map((template, index) => new TemplateItem(template, index));
             return Promise.resolve(templateItems);
         } else if (element instanceof TemplateItem) {
             // Expanded - show template details
