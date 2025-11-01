@@ -33,8 +33,8 @@ export class UnifiedProvider implements vscode.TreeDataProvider<TreeItem> {
         return this.vmProvider;
     }
 
-    async getRunningAndPausedCount(): Promise<number> {
-        return await this.vmProvider.getRunningAndPausedCount();
+    async getRunningCount(): Promise<number> {
+        return await this.vmProvider.getRunningCount();
     }
 
     switchToVMView(): void {

@@ -39,28 +39,6 @@ export class GCEService {
     private cacheTimestamp: number = 0;
     private readonly CACHE_TTL_MS = 1000 * 60 * 60; // 1 hour
 
-    // Common GCP zones to check - covers most regions
-    private readonly COMMON_ZONES = [
-        // US regions
-        'us-central1-a', 'us-central1-b', 'us-central1-c', 'us-central1-f',
-        'us-east1-b', 'us-east1-c', 'us-east1-d',
-        'us-east4-a', 'us-east4-b', 'us-east4-c',
-        'us-west1-a', 'us-west1-b', 'us-west1-c',
-        'us-west2-a', 'us-west2-b', 'us-west2-c',
-        'us-west3-a', 'us-west3-b', 'us-west3-c',
-        'us-west4-a', 'us-west4-b', 'us-west4-c',
-        // Europe regions
-        'europe-west1-b', 'europe-west1-c', 'europe-west1-d',
-        'europe-west2-a', 'europe-west2-b', 'europe-west2-c',
-        'europe-west3-a', 'europe-west3-b', 'europe-west3-c',
-        'europe-west4-a', 'europe-west4-b', 'europe-west4-c',
-        // Asia regions
-        'asia-east1-a', 'asia-east1-b', 'asia-east1-c',
-        'asia-northeast1-a', 'asia-northeast1-b', 'asia-northeast1-c',
-        'asia-southeast1-a', 'asia-southeast1-b', 'asia-southeast1-c',
-        'asia-south1-a', 'asia-south1-b', 'asia-south1-c',
-    ];
-
     constructor() {
         // Initialize will be called separately
     }
@@ -178,10 +156,11 @@ export class GCEService {
     }
 
     /**
-     * Get all disks in the project across all zones
+     * Get all disks in the project across all zones using aggregatedList
+     * This is much faster than listing zones individually
      */
     async listAllDisks(): Promise<GCEDisk[]> {
-        console.log('GCE Service: listAllDisks called');
+        console.log('GCE Service: listAllDisks called (using aggregatedList)');
 
         if (!this.isInitialized() || !this.disksClient || !this.projectId) {
             console.error('GCE Service: listAllDisks - Service not initialized');
@@ -191,36 +170,39 @@ export class GCEService {
         const disks: GCEDisk[] = [];
 
         try {
-            // List disks in each zone individually
-            console.log(`GCE Service: Checking ${this.COMMON_ZONES.length} zones...`);
+            console.log('GCE Service: Fetching disks across all zones with aggregatedList...');
 
-            for (const zone of this.COMMON_ZONES) {
-                try {
-                    console.log(`GCE Service: Listing disks in zone ${zone}...`);
-                    const [disksList] = await this.disksClient.list({
-                        project: this.projectId,
-                        zone: zone,
-                    });
+            // Use aggregatedList to get all disks in one API call
+            const aggListIterable = this.disksClient.aggregatedListAsync({
+                project: this.projectId,
+            });
 
-                    console.log(`GCE Service: Zone ${zone} returned ${disksList?.length || 0} disks`);
+            // Iterate through all zones
+            for await (const [zone, disksScopedList] of aggListIterable) {
+                // zone is in format "zones/us-west1-b" or "regions/us-west1"
+                // We only care about zonal disks (not regional)
+                if (!zone.startsWith('zones/')) {
+                    continue;
+                }
 
-                    if (disksList && disksList.length > 0) {
-                        for (const disk of disksList) {
-                            if (disk.name) {
-                                console.log(`GCE Service: Found disk ${disk.name} in zone ${zone}`);
-                                disks.push({
-                                    name: disk.name,
-                                    zone: zone,
-                                    sizeGb: disk.sizeGb?.toString() || '0',
-                                    type: disk.type?.split('/').pop() || 'unknown',
-                                    sourceImage: disk.sourceImage?.split('/').pop(),
-                                });
-                            }
+                const zoneName = zone.replace('zones/', '');
+                const disksList = disksScopedList.disks || [];
+
+                if (disksList.length > 0) {
+                    console.log(`GCE Service: Zone ${zoneName} has ${disksList.length} disks`);
+
+                    for (const disk of disksList) {
+                        if (disk.name) {
+                            console.log(`GCE Service: Found disk ${disk.name} in zone ${zoneName}`);
+                            disks.push({
+                                name: disk.name,
+                                zone: zoneName,
+                                sizeGb: disk.sizeGb?.toString() || '0',
+                                type: disk.type?.split('/').pop() || 'unknown',
+                                sourceImage: disk.sourceImage?.split('/').pop(),
+                            });
                         }
                     }
-                } catch (zoneError: any) {
-                    // Ignore zone errors (e.g., zone doesn't exist or no access)
-                    console.log(`GCE Service: Skipping zone ${zone}: ${zoneError.message}`);
                 }
             }
 
@@ -282,27 +264,54 @@ export class GCEService {
     }
 
     /**
-     * Search for an instance across all zones
+     * Search for an instance across all zones using aggregatedList
      */
     async findInstance(name: string): Promise<GCEInstance | null> {
         if (!this.isInitialized() || !this.instancesClient || !this.projectId) {
             return null;
         }
 
-        // Search in common zones
-        for (const zone of this.COMMON_ZONES) {
-            try {
-                const instance = await this.getInstance(name, zone);
-                if (instance) {
-                    return instance;
-                }
-            } catch (error) {
-                // Continue to next zone
-                continue;
-            }
-        }
+        try {
+            // Use aggregatedList with filter to find specific instance
+            const aggListIterable = this.instancesClient.aggregatedListAsync({
+                project: this.projectId,
+                filter: `name="${name}"`,
+            });
 
-        return null;
+            // Iterate through zones to find the instance
+            for await (const [zone, instancesScopedList] of aggListIterable) {
+                // zone is in format "zones/us-west1-b"
+                if (!zone.startsWith('zones/')) {
+                    continue;
+                }
+
+                const instancesList = instancesScopedList.instances || [];
+                if (instancesList.length > 0) {
+                    const instance = instancesList[0];
+                    if (instance && instance.name === name) {
+                        const zoneName = zone.replace('zones/', '');
+                        const hasGpu = (instance.guestAccelerators && instance.guestAccelerators.length > 0) || false;
+
+                        return {
+                            name: instance.name,
+                            zone: zoneName,
+                            status: instance.status || 'UNKNOWN',
+                            machineType: instance.machineType?.split('/').pop() || 'unknown',
+                            hasGpu: hasGpu,
+                            disks: (instance.disks || []).map(disk => ({
+                                source: disk.source?.split('/').pop() || '',
+                                boot: disk.boot || false,
+                            })),
+                        };
+                    }
+                }
+            }
+
+            return null;
+        } catch (error) {
+            console.error(`Error finding instance ${name}:`, error);
+            return null;
+        }
     }
 
     /**
@@ -425,11 +434,12 @@ export class GCEService {
                 },
                 // Use SPOT instances for cost savings
                 // Note: SPOT instances cannot have preemptible field set
+                // instanceTerminationAction: 'DELETE' means instance is deleted on preemption (not just stopped)
                 scheduling: {
                     onHostMaintenance: 'TERMINATE',
                     automaticRestart: false,
                     provisioningModel: 'SPOT',
-                    instanceTerminationAction: 'STOP',
+                    instanceTerminationAction: 'DELETE',
                 },
             };
 

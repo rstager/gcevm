@@ -90,11 +90,6 @@
         "icon": "$(play)"
       },
       {
-        "command": "gcevm.pauseVM",
-        "title": "Pause VM",
-        "icon": "$(debug-pause)"
-      },
-      {
         "command": "gcevm.stopVM",
         "title": "Stop VM",
         "icon": "$(stop-circle)"
@@ -156,18 +151,13 @@
         },
         {
           "command": "gcevm.launchVM",
-          "when": "view == gcevmView && gcevm.currentView == vm && (viewItem == stoppedVM || viewItem == pausedVM)",
+          "when": "view == gcevmView && gcevm.currentView == vm && viewItem == stoppedVM",
           "group": "inline@2"
         },
         {
-          "command": "gcevm.pauseVM",
-          "when": "view == gcevmView && gcevm.currentView == vm && (viewItem == runningVM || viewItem == runningVMWithGPU)",
-          "group": "inline@3"
-        },
-        {
           "command": "gcevm.stopVM",
-          "when": "view == gcevmView && gcevm.currentView == vm && (viewItem == runningVM || viewItem == runningVMWithGPU || viewItem == pausedVM)",
-          "group": "inline@4"
+          "when": "view == gcevmView && gcevm.currentView == vm && viewItem == runningVM",
+          "group": "inline@3"
         },
         {
           "command": "gcevm.editTemplate",

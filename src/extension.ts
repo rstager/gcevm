@@ -69,13 +69,13 @@ export async function activate(context: vscode.ExtensionContext) {
 		});
 		console.log('Step 4: Tree view created successfully');
 
-		// Function to update badge with running and paused VM count
+		// Function to update badge with running VM count
 		async function updateBadge() {
 			try {
-				const count = await unifiedProvider.getRunningAndPausedCount();
+				const count = await unifiedProvider.getRunningCount();
 				if (count > 0) {
 					treeView.badge = {
-						tooltip: `${count} running or paused VM${count > 1 ? 's' : ''}`,
+						tooltip: `${count} running VM${count > 1 ? 's' : ''}`,
 						value: count
 					};
 				} else {
@@ -138,6 +138,8 @@ export async function activate(context: vscode.ExtensionContext) {
 					if (success) {
 						vscode.window.showInformationMessage(`VM ${vmItem.vmName} started successfully!`);
 						await unifiedProvider.refresh();
+						// Update SSH config
+						await updateSSHConfig();
 					} else {
 						vscode.window.showErrorMessage(`Failed to start VM ${vmItem.vmName}`);
 					}
@@ -162,51 +164,14 @@ export async function activate(context: vscode.ExtensionContext) {
 					if (success) {
 						vscode.window.showInformationMessage(`VM ${vmItem.vmName} created and launched successfully!`);
 						await unifiedProvider.refresh();
+						// Update SSH config
+						await updateSSHConfig();
 					} else {
 						vscode.window.showErrorMessage(`Failed to create VM ${vmItem.vmName}`);
 					}
 				}
 			} catch (error) {
 				vscode.window.showErrorMessage(`Error launching VM ${vmItem.vmName}: ${error}`);
-			}
-		}
-	});
-
-	// Register pause VM command
-	// Pause = suspend (non-GPU) or stop (GPU) the instance
-	// Result: Instance still exists but in SUSPENDED or TERMINATED state
-	const pauseCommand = vscode.commands.registerCommand('gcevm.pauseVM', async (vmItem) => {
-		if (vmItem && vmItem.vmName) {
-			const zone = vmItem.disk?.zone || vmItem.instance?.zone;
-			const hasGpu = vmItem.instance?.hasGpu || false;
-
-			// GPU instances must use stop (TERMINATED), non-GPU can use suspend (SUSPENDED)
-			if (hasGpu) {
-				vscode.window.showInformationMessage(`Pausing VM: ${vmItem.vmName} (stopping GPU instance)...`);
-				try {
-					const success = await gceService.stopInstance(vmItem.vmName, zone);
-					if (success) {
-						vscode.window.showInformationMessage(`VM ${vmItem.vmName} paused successfully!`);
-						await unifiedProvider.refresh();
-					} else {
-						vscode.window.showErrorMessage(`Failed to pause VM ${vmItem.vmName}`);
-					}
-				} catch (error) {
-					vscode.window.showErrorMessage(`Error pausing VM ${vmItem.vmName}: ${error}`);
-				}
-			} else {
-				vscode.window.showInformationMessage(`Pausing VM: ${vmItem.vmName} (suspending)...`);
-				try {
-					const success = await gceService.suspendInstance(vmItem.vmName, zone);
-					if (success) {
-						vscode.window.showInformationMessage(`VM ${vmItem.vmName} paused successfully!`);
-						await unifiedProvider.refresh();
-					} else {
-						vscode.window.showErrorMessage(`Failed to pause VM ${vmItem.vmName}`);
-					}
-				} catch (error) {
-					vscode.window.showErrorMessage(`Error pausing VM ${vmItem.vmName}: ${error}`);
-				}
 			}
 		}
 	});
@@ -545,7 +510,6 @@ export async function activate(context: vscode.ExtensionContext) {
 			showTemplateViewCommand,
 			refreshCommand,
 			launchCommand,
-			pauseCommand,
 			stopCommand,
 			addTemplateCommand,
 			editTemplateCommand,
@@ -621,6 +585,48 @@ async function checkAndPromptForProjectId() {
 		} else if (result === 'Open Settings') {
 			// Open settings to the gcevm section
 			vscode.commands.executeCommand('workbench.action.openSettings', 'gcevm.projectId');
+		}
+	}
+}
+
+// Helper function to update SSH config using gcloud
+async function updateSSHConfig(): Promise<void> {
+	try {
+		const config = vscode.workspace.getConfiguration('gcevm');
+		const projectId = config.get<string>('projectId');
+
+		if (!projectId) {
+			console.warn('Cannot update SSH config: No project ID configured');
+			return;
+		}
+
+		console.log('Updating SSH config via gcloud compute config-ssh...');
+
+		// Run gcloud compute config-ssh
+		const { exec } = require('child_process');
+		const { promisify } = require('util');
+		const execPromise = promisify(exec);
+
+		const command = `gcloud compute config-ssh --project=${projectId}`;
+		console.log(`Running: ${command}`);
+
+		const { stdout, stderr } = await execPromise(command);
+
+		if (stdout) {
+			console.log('gcloud compute config-ssh output:', stdout);
+		}
+		if (stderr) {
+			console.log('gcloud compute config-ssh stderr:', stderr);
+		}
+
+		console.log('SSH config updated successfully');
+	} catch (error: any) {
+		// Don't show error to user - SSH config update is optional
+		console.error('Failed to update SSH config:', error);
+
+		// Check if gcloud is not installed
+		if (error.message && error.message.includes('gcloud')) {
+			console.warn('gcloud CLI may not be installed or not in PATH');
 		}
 	}
 }

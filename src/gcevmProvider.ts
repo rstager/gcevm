@@ -3,7 +3,9 @@ import { MachineTemplate, generateTemplateName } from './templateProvider';
 import { gceService, GCEDisk, GCEInstance } from './gceService';
 
 // VM status type - maps to GCE status values
-type VMStatus = 'running' | 'stopped' | 'paused' | 'unknown';
+// running = VM instance is running (green dot)
+// stopped = No VM instance exists, only disk (gray dot)
+type VMStatus = 'running' | 'stopped' | 'unknown';
 
 // Storage for template assignments to stopped VMs
 // Maps VM name to template
@@ -69,13 +71,13 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
         return VM_TEMPLATE_ASSIGNMENTS.get(vmName);
     }
 
-    async getRunningAndPausedCount(): Promise<number> {
+    async getRunningCount(): Promise<number> {
         // Ensure we have instance data
         await this.loadDisksAndInstances();
 
         let count = 0;
         this.instancesCache.forEach((instance) => {
-            if (instance.status === 'RUNNING' || instance.status === 'SUSPENDED') {
+            if (instance.status === 'RUNNING') {
                 count++;
             }
         });
@@ -221,18 +223,27 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
         }
 
         // Map GCE status to our simplified status
-        // Our terminology:
-        // - stopped = no VM instance exists (only disk)
-        // - paused = VM instance exists but not running (SUSPENDED or TERMINATED)
-        // - running = VM instance is running
+        // We only have two states now:
+        // - stopped = no VM instance exists (only disk) - handled above
+        // - running = VM instance is RUNNING
+        // - TERMINATED/SUSPENDED instances should not exist anymore since we delete on preemption
+        //   but if they do, treat them as stopped (will need manual cleanup)
         switch (gceStatus.toUpperCase()) {
             case 'RUNNING':
+                return 'running';
+            case 'PROVISIONING':
+            case 'STAGING':
+            case 'REPAIRING':
+                // Instance is starting up - treat as running
                 return 'running';
             case 'SUSPENDED':
             case 'TERMINATED':
             case 'STOPPED':
-                // Instance exists but is not running
-                return 'paused';
+            case 'STOPPING':
+                // These shouldn't normally exist but treat as stopped
+                // The instance will need to be manually deleted
+                console.warn(`Instance in unexpected state: ${gceStatus}. Treating as stopped.`);
+                return 'stopped';
             default:
                 return 'unknown';
         }
@@ -258,16 +269,13 @@ export class VMItem extends vscode.TreeItem {
             this.tooltip = `${this.vmName} (${status})`;
         }
 
-        // Description always just shows status (like running/paused VMs)
+        // Description always just shows status
         this.description = status;
 
         // Set icon based on status
-        // green = running, red = paused (instance exists but not running), gray = stopped (no instance)
+        // green = running (VM instance is running), gray = stopped (no VM instance, only disk)
         if (status === 'running') {
             this.iconPath = new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.green'));
-        } else if (status === 'paused') {
-            // Instance exists but not running (SUSPENDED or TERMINATED state)
-            this.iconPath = new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.red'));
         } else if (status === 'stopped') {
             // No instance exists, only disk
             this.iconPath = new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.gray'));
@@ -277,14 +285,9 @@ export class VMItem extends vscode.TreeItem {
             this.iconPath = new vscode.ThemeIcon('circle-outline', new vscode.ThemeColor('charts.gray'));
         }
 
-        // Add context value for inline commands
-        // GPU instances cannot be paused/suspended in GCP
-        const hasGpu = instance?.hasGpu || false;
-
+        // Add context value for inline commands (only running or stopped now)
         if (status === 'running') {
-            this.contextValue = hasGpu ? 'runningVMWithGPU' : 'runningVM';
-        } else if (status === 'paused') {
-            this.contextValue = 'pausedVM';
+            this.contextValue = 'runningVM';
         } else {
             this.contextValue = 'stoppedVM';
         }
@@ -293,9 +296,9 @@ export class VMItem extends vscode.TreeItem {
     getDetails(): VMDetailItem[] {
         const details: VMDetailItem[] = [];
 
-        // If VM is stopped
+        // If VM is stopped (no instance exists)
         if (this.status === 'stopped') {
-            // If has assigned template, show full attributes like running/paused VMs
+            // If has assigned template, show full attributes like running VMs
             if (this.assignedTemplate) {
                 // Config field: Machine Type from template
                 details.push(new VMDetailItem('Machine Type', this.assignedTemplate.machineType));
@@ -322,13 +325,10 @@ export class VMItem extends vscode.TreeItem {
             details.push(new VMDetailItem('Zone', this.disk.zone));
             details.push(new VMDetailItem('Disk Size', `${this.disk.sizeGb} GB`));
             details.push(new VMDetailItem('Disk Type', this.disk.type));
-            if (this.disk.sourceImage) {
-                details.push(new VMDetailItem('Source Image', this.disk.sourceImage));
-            }
             return details;
         }
 
-        // For running/paused VMs, show config + read-only fields from instance
+        // For running VMs, show config + read-only fields from instance
         if (this.instance) {
             // Config field: Machine Type
             details.push(new VMDetailItem('Machine Type', this.instance.machineType));
