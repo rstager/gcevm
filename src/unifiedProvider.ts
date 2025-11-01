@@ -13,7 +13,7 @@ export class UnifiedProvider implements vscode.TreeDataProvider<TreeItem> {
     private templateProvider: TemplateProvider;
 
     constructor(context: vscode.ExtensionContext) {
-        this.vmProvider = new GCEVMProvider();
+        this.vmProvider = new GCEVMProvider(context);
         this.templateProvider = new TemplateProvider(context);
 
         // Subscribe to provider changes

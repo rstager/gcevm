@@ -5,20 +5,58 @@ import { gceService, GCEDisk, GCEInstance } from './gceService';
 // VM status type - maps to GCE status values
 // running = VM instance is running (green dot)
 // stopped = No VM instance exists, only disk (gray dot)
-type VMStatus = 'running' | 'stopped' | 'unknown';
+// starting = VM is being created or started (yellow dot)
+// stopping = VM is being stopped/deleted (orange dot)
+type VMStatus = 'running' | 'stopped' | 'starting' | 'stopping' | 'unknown';
 
 // Storage for template assignments to stopped VMs
 // Maps VM name to template
 const VM_TEMPLATE_ASSIGNMENTS = new Map<string, MachineTemplate>();
 
-export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailItem | WelcomeItem> {
-    private _onDidChangeTreeData: vscode.EventEmitter<VMItem | VMDetailItem | WelcomeItem | undefined | null | void> = new vscode.EventEmitter<VMItem | VMDetailItem | WelcomeItem | undefined | null | void>();
-    readonly onDidChangeTreeData: vscode.Event<VMItem | VMDetailItem | WelcomeItem | undefined | null | void> = this._onDidChangeTreeData.event;
+// Storage for transitional states (starting/stopping)
+// Maps VM name to transitional status
+const VM_TRANSITIONAL_STATES = new Map<string, 'starting' | 'stopping'>();
+
+export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailItem | WelcomeItem | LoadingItem> {
+    private static readonly ASSIGNMENTS_KEY = 'gcevm.templateAssignments';
+    private _onDidChangeTreeData: vscode.EventEmitter<VMItem | VMDetailItem | WelcomeItem | LoadingItem | undefined | null | void> = new vscode.EventEmitter<VMItem | VMDetailItem | WelcomeItem | LoadingItem | undefined | null | void>();
+    readonly onDidChangeTreeData: vscode.Event<VMItem | VMDetailItem | WelcomeItem | LoadingItem | undefined | null | void> = this._onDidChangeTreeData.event;
     private disksCache: GCEDisk[] = [];
     private instancesCache: Map<string, GCEInstance> = new Map();
     private hasCredentials: boolean = false;
+    private context: vscode.ExtensionContext;
+    private isLoading: boolean = false;
 
-    constructor() {}
+    constructor(context: vscode.ExtensionContext) {
+        this.context = context;
+        this.loadTemplateAssignments();
+    }
+
+    /**
+     * Load template assignments from persistent storage
+     */
+    private loadTemplateAssignments(): void {
+        const stored = this.context.globalState.get<Record<string, MachineTemplate>>(GCEVMProvider.ASSIGNMENTS_KEY);
+        if (stored) {
+            VM_TEMPLATE_ASSIGNMENTS.clear();
+            Object.entries(stored).forEach(([vmName, template]) => {
+                VM_TEMPLATE_ASSIGNMENTS.set(vmName, template);
+            });
+            console.log(`GCEVMProvider: Loaded ${VM_TEMPLATE_ASSIGNMENTS.size} template assignments from storage`);
+        }
+    }
+
+    /**
+     * Save template assignments to persistent storage
+     */
+    private saveTemplateAssignments(): void {
+        const obj: Record<string, MachineTemplate> = {};
+        VM_TEMPLATE_ASSIGNMENTS.forEach((template, vmName) => {
+            obj[vmName] = template;
+        });
+        this.context.globalState.update(GCEVMProvider.ASSIGNMENTS_KEY, obj);
+        console.log(`GCEVMProvider: Saved ${VM_TEMPLATE_ASSIGNMENTS.size} template assignments to storage`);
+    }
 
     setHasCredentials(hasCredentials: boolean): void {
         this.hasCredentials = hasCredentials;
@@ -64,6 +102,7 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
 
     assignTemplate(vmName: string, template: MachineTemplate): void {
         VM_TEMPLATE_ASSIGNMENTS.set(vmName, template);
+        this.saveTemplateAssignments();
         this._onDidChangeTreeData.fire();
     }
 
@@ -84,11 +123,21 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
         return count;
     }
 
-    getTreeItem(element: VMItem | VMDetailItem | WelcomeItem): vscode.TreeItem {
+    setTransitionalState(vmName: string, state: 'starting' | 'stopping'): void {
+        VM_TRANSITIONAL_STATES.set(vmName, state);
+        this._onDidChangeTreeData.fire();
+    }
+
+    clearTransitionalState(vmName: string): void {
+        VM_TRANSITIONAL_STATES.delete(vmName);
+        this._onDidChangeTreeData.fire();
+    }
+
+    getTreeItem(element: VMItem | VMDetailItem | WelcomeItem | LoadingItem): vscode.TreeItem {
         return element;
     }
 
-    async getChildren(element?: VMItem | VMDetailItem | WelcomeItem): Promise<(VMItem | VMDetailItem | WelcomeItem)[]> {
+    async getChildren(element?: VMItem | VMDetailItem | WelcomeItem | LoadingItem): Promise<(VMItem | VMDetailItem | WelcomeItem | LoadingItem)[]> {
         console.log('GCEVMProvider.getChildren called, element:', element?.label || 'root');
 
         if (!element) {
@@ -96,6 +145,12 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
             if (!this.hasCredentials) {
                 console.log('GCEVMProvider: No credentials, showing welcome message');
                 return [new WelcomeItem()];
+            }
+
+            // Show loading message while connecting to GCE
+            if (this.isLoading) {
+                console.log('GCEVMProvider: Loading in progress, showing loading message');
+                return [new LoadingItem()];
             }
 
             // Root level - show VMs based on available disks
@@ -110,7 +165,7 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
 
             const vmItems = this.disksCache.map(disk => {
                 const instance = this.instancesCache.get(disk.name);
-                const status = this.mapGCEStatus(instance?.status);
+                const status = this.mapGCEStatus(instance?.status, disk.name);
                 const assignedTemplate = VM_TEMPLATE_ASSIGNMENTS.get(disk.name);
 
                 console.log(`GCEVMProvider: Creating VM item for ${disk.name}, status: ${status}`);
@@ -142,6 +197,10 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
             return;
         }
 
+        // Set loading flag and notify UI
+        this.isLoading = true;
+        this._onDidChangeTreeData.fire();
+
         console.log('GCEVMProvider.loadDisksAndInstances: Checking GCE service initialization...');
         if (!gceService.isInitialized()) {
             console.log('GCEVMProvider.loadDisksAndInstances: GCE service not initialized, initializing now...');
@@ -149,6 +208,8 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
                 const initialized = await gceService.initialize();
                 if (!initialized) {
                     console.error('GCEVMProvider.loadDisksAndInstances: GCE service initialization failed');
+                    this.isLoading = false;
+                    this._onDidChangeTreeData.fire();
                     vscode.window.showErrorMessage(
                         'GCE VM Manager: Failed to initialize. Please check your project ID and authentication.',
                         'Setup Guide'
@@ -162,6 +223,8 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
                 console.log('GCEVMProvider.loadDisksAndInstances: GCE service initialized successfully');
             } catch (initError) {
                 console.error('GCEVMProvider.loadDisksAndInstances: Exception during initialization:', initError);
+                this.isLoading = false;
+                this._onDidChangeTreeData.fire();
                 const errorMsg = String(initError);
                 if (errorMsg.includes('Could not load the default credentials')) {
                     vscode.window.showErrorMessage(
@@ -180,43 +243,42 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
         }
 
         try {
-            // Show progress notification for disk scanning
-            await vscode.window.withProgress({
-                location: vscode.ProgressLocation.Notification,
-                title: 'GCE VM Manager',
-                cancellable: false
-            }, async (progress) => {
-                // Load all disks
-                progress.report({ message: 'Scanning all zones for disks... This may take a moment.' });
-                console.log('GCEVMProvider.loadDisksAndInstances: Fetching disks from GCE...');
-                this.disksCache = await gceService.listAllDisks();
-                console.log(`GCEVMProvider.loadDisksAndInstances: Retrieved ${this.disksCache.length} disks`);
+            // Load all disks silently (no progress notification)
+            console.log('GCEVMProvider.loadDisksAndInstances: Fetching disks from GCE...');
+            this.disksCache = await gceService.listAllDisks();
+            console.log(`GCEVMProvider.loadDisksAndInstances: Retrieved ${this.disksCache.length} disks`);
 
-                // For each disk, check if there's a VM with the same name
-                progress.report({ message: `Checking VM instances for ${this.disksCache.length} disks...` });
-                console.log('GCEVMProvider.loadDisksAndInstances: Checking for VM instances...');
-                const instanceChecks = this.disksCache.map(async (disk) => {
-                    console.log(`GCEVMProvider.loadDisksAndInstances: Checking instance for disk ${disk.name}`);
-                    const instance = await gceService.findInstance(disk.name);
-                    if (instance) {
-                        console.log(`GCEVMProvider.loadDisksAndInstances: Found instance for ${disk.name}, status: ${instance.status}`);
-                        this.instancesCache.set(disk.name, instance);
-                    } else {
-                        console.log(`GCEVMProvider.loadDisksAndInstances: No instance found for ${disk.name}`);
-                    }
-                });
-
-                await Promise.all(instanceChecks);
-                progress.report({ message: 'Scan complete!' });
-                console.log('GCEVMProvider.loadDisksAndInstances: Completed successfully');
+            // For each disk, check if there's a VM with the same name
+            console.log('GCEVMProvider.loadDisksAndInstances: Checking for VM instances...');
+            const instanceChecks = this.disksCache.map(async (disk) => {
+                console.log(`GCEVMProvider.loadDisksAndInstances: Checking instance for disk ${disk.name}`);
+                const instance = await gceService.findInstance(disk.name);
+                if (instance) {
+                    console.log(`GCEVMProvider.loadDisksAndInstances: Found instance for ${disk.name}, status: ${instance.status}`);
+                    this.instancesCache.set(disk.name, instance);
+                } else {
+                    console.log(`GCEVMProvider.loadDisksAndInstances: No instance found for ${disk.name}`);
+                }
             });
+
+            await Promise.all(instanceChecks);
+            console.log('GCEVMProvider.loadDisksAndInstances: Completed successfully');
         } catch (error) {
             console.error('GCEVMProvider.loadDisksAndInstances: Error:', error);
             vscode.window.showErrorMessage(`Failed to load VMs: ${error}`);
+        } finally {
+            // Clear loading flag and refresh UI
+            this.isLoading = false;
+            this._onDidChangeTreeData.fire();
         }
     }
 
-    private mapGCEStatus(gceStatus?: string): VMStatus {
+    private mapGCEStatus(gceStatus?: string, vmName?: string): VMStatus {
+        // Check for transitional state first
+        if (vmName && VM_TRANSITIONAL_STATES.has(vmName)) {
+            return VM_TRANSITIONAL_STATES.get(vmName)!;
+        }
+
         if (!gceStatus) {
             // No instance exists at all - only disk
             return 'stopped';
@@ -226,6 +288,8 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
         // We only have two states now:
         // - stopped = no VM instance exists (only disk) - handled above
         // - running = VM instance is RUNNING
+        // - starting = VM is being created or started
+        // - stopping = VM is being stopped/deleted
         // - TERMINATED/SUSPENDED instances should not exist anymore since we delete on preemption
         //   but if they do, treat them as stopped (will need manual cleanup)
         switch (gceStatus.toUpperCase()) {
@@ -234,8 +298,8 @@ export class GCEVMProvider implements vscode.TreeDataProvider<VMItem | VMDetailI
             case 'PROVISIONING':
             case 'STAGING':
             case 'REPAIRING':
-                // Instance is starting up - treat as running
-                return 'running';
+                // Instance is starting up
+                return 'starting';
             case 'SUSPENDED':
             case 'TERMINATED':
             case 'STOPPED':
@@ -273,21 +337,31 @@ export class VMItem extends vscode.TreeItem {
         this.description = status;
 
         // Set icon based on status
-        // green = running (VM instance is running), gray = stopped (no VM instance, only disk)
+        // green = running (VM instance is running)
+        // gray = stopped (no VM instance, only disk)
+        // yellow = starting (VM is being created/started)
+        // orange = stopping (VM is being stopped/deleted)
         if (status === 'running') {
             this.iconPath = new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.green'));
         } else if (status === 'stopped') {
             // No instance exists, only disk
             this.iconPath = new vscode.ThemeIcon('circle-filled', new vscode.ThemeColor('charts.gray'));
+        } else if (status === 'starting') {
+            this.iconPath = new vscode.ThemeIcon('sync~spin', new vscode.ThemeColor('charts.yellow'));
+        } else if (status === 'stopping') {
+            this.iconPath = new vscode.ThemeIcon('sync~spin', new vscode.ThemeColor('charts.orange'));
         } else if (status === 'unknown') {
             this.iconPath = new vscode.ThemeIcon('question', new vscode.ThemeColor('charts.yellow'));
         } else {
             this.iconPath = new vscode.ThemeIcon('circle-outline', new vscode.ThemeColor('charts.gray'));
         }
 
-        // Add context value for inline commands (only running or stopped now)
+        // Add context value for inline commands
+        // starting/stopping states have no buttons (disabled)
         if (status === 'running') {
             this.contextValue = 'runningVM';
+        } else if (status === 'starting' || status === 'stopping') {
+            this.contextValue = 'transitionalVM';
         } else {
             this.contextValue = 'stoppedVM';
         }
@@ -405,5 +479,15 @@ export class WelcomeItem extends vscode.TreeItem {
         this.iconPath = new vscode.ThemeIcon('key');
         this.tooltip = 'Configure your Google Cloud service account to view and manage VMs';
         this.contextValue = 'welcomeItem';
+    }
+}
+
+export class LoadingItem extends vscode.TreeItem {
+    constructor() {
+        super('Connecting to GCE. This may take some time...', vscode.TreeItemCollapsibleState.None);
+
+        this.iconPath = new vscode.ThemeIcon('sync~spin');
+        this.tooltip = 'Loading VM data from Google Cloud';
+        this.contextValue = 'loadingItem';
     }
 }

@@ -149,4 +149,105 @@ export class SimpleAuthService {
             return null;
         }
     }
+
+    /**
+     * Auto-generate service account credentials using gcloud
+     */
+    async autoGenerateCredentials(projectId: string): Promise<boolean> {
+        try {
+            console.log('SimpleAuthService: Auto-generating credentials...');
+
+            // Show confirmation dialog
+            const result = await vscode.window.showInformationMessage(
+                '🔐 Auto-generate Service Account',
+                {
+                    modal: true,
+                    detail: `This will:\n1. Create a new service account in project: ${projectId}\n2. Grant it necessary roles (Compute Admin)\n3. Create and download a key\n4. Store it securely in VSCode\n\nRequires gcloud CLI and proper permissions.`
+                },
+                'Generate',
+                'Cancel'
+            );
+
+            if (result !== 'Generate') {
+                return false;
+            }
+
+            const { exec } = require('child_process');
+            const { promisify } = require('util');
+            const execPromise = promisify(exec);
+            const os = require('os');
+            const path = require('path');
+
+            await vscode.window.withProgress({
+                location: vscode.ProgressLocation.Notification,
+                title: 'Generating service account credentials...',
+                cancellable: false
+            }, async (progress) => {
+                // Step 1: Create service account
+                progress.report({ message: 'Creating service account...' });
+                const saName = `gcevm-sa-${Date.now()}`;
+                const saEmail = `${saName}@${projectId}.iam.gserviceaccount.com`;
+
+                try {
+                    await execPromise(`gcloud iam service-accounts create ${saName} --display-name="GCE VM Manager" --project=${projectId}`);
+                    console.log(`Created service account: ${saEmail}`);
+                } catch (error: any) {
+                    // Service account might already exist, continue
+                    if (!error.message.includes('already exists')) {
+                        throw error;
+                    }
+                }
+
+                // Step 2: Grant roles
+                progress.report({ message: 'Granting permissions...' });
+                await execPromise(`gcloud projects add-iam-policy-binding ${projectId} --member="serviceAccount:${saEmail}" --role="roles/compute.admin"`);
+                console.log('Granted Compute Admin role');
+
+                // Step 3: Create key
+                progress.report({ message: 'Creating key file...' });
+                const tmpKeyPath = path.join(os.tmpdir(), `gcevm-key-${Date.now()}.json`);
+                await execPromise(`gcloud iam service-accounts keys create "${tmpKeyPath}" --iam-account="${saEmail}" --project=${projectId}`);
+                console.log(`Created key at: ${tmpKeyPath}`);
+
+                // Step 4: Read and store the key
+                progress.report({ message: 'Storing credentials...' });
+                const keyContent = fs.readFileSync(tmpKeyPath, 'utf8');
+
+                // Validate JSON
+                const keyData = JSON.parse(keyContent);
+                if (!keyData.type || keyData.type !== 'service_account') {
+                    throw new Error('Generated file is not a valid service account key');
+                }
+
+                // Store in secrets
+                await this.context.secrets.store(SimpleAuthService.KEY_STORAGE_KEY, keyContent);
+                console.log('Key stored in secrets');
+
+                // Clean up temp file
+                try {
+                    fs.unlinkSync(tmpKeyPath);
+                } catch (cleanupError) {
+                    console.warn('Failed to delete temp key file:', cleanupError);
+                }
+
+                // Update project ID in settings if needed
+                const config = vscode.workspace.getConfiguration('gcevm');
+                const existingProjectId = config.get<string>('projectId');
+                if (!existingProjectId || existingProjectId.trim() === '') {
+                    await config.update('projectId', projectId, vscode.ConfigurationTarget.Global);
+                }
+            });
+
+            vscode.window.showInformationMessage(
+                `✅ Successfully auto-generated credentials for project: ${projectId}`
+            );
+
+            return true;
+
+        } catch (error) {
+            console.error('SimpleAuthService: Auto-generate failed:', error);
+            vscode.window.showErrorMessage(`Failed to auto-generate credentials: ${error}`);
+            return false;
+        }
+    }
 }

@@ -350,6 +350,41 @@ export class GCEService {
     }
 
     /**
+     * Parse maxRunDuration string (e.g., "2h", "30m", "1d2h30m") to seconds
+     */
+    private parseMaxRunDuration(duration: string): string {
+        if (!duration || duration.trim() === '') {
+            return '0';
+        }
+
+        let totalSeconds = 0;
+        const regex = /(\d+)([dhms])/g;
+        let match;
+
+        while ((match = regex.exec(duration.toLowerCase())) !== null) {
+            const value = parseInt(match[1]);
+            const unit = match[2];
+
+            switch (unit) {
+                case 'd':
+                    totalSeconds += value * 24 * 60 * 60;
+                    break;
+                case 'h':
+                    totalSeconds += value * 60 * 60;
+                    break;
+                case 'm':
+                    totalSeconds += value * 60;
+                    break;
+                case 's':
+                    totalSeconds += value;
+                    break;
+            }
+        }
+
+        return totalSeconds.toString();
+    }
+
+    /**
      * Create a new VM instance from a disk with specified configuration
      */
     async createInstance(
@@ -358,20 +393,43 @@ export class GCEService {
         machineType: string,
         zone?: string,
         gpuType?: string,
-        gpuCount?: number
+        gpuCount?: number,
+        maxRunDuration?: string
     ): Promise<boolean> {
+        console.log('=== createInstance called ===');
+        console.log('Arguments:', { name, diskName, machineType, zone, gpuType, gpuCount, maxRunDuration });
+
         if (!this.isInitialized() || !this.instancesClient || !this.projectId) {
             console.error('GCE Service: Cannot create instance - service not initialized');
+            console.error('isInitialized:', this.isInitialized());
+            console.error('has instancesClient:', !!this.instancesClient);
+            console.error('has projectId:', !!this.projectId);
+            vscode.window.showErrorMessage('GCE Service not initialized. Please check credentials and settings.');
             return false;
         }
 
         const targetZone = zone || this.defaultZone;
         if (!targetZone) {
             console.error('GCE Service: No zone specified for instance creation');
+            vscode.window.showErrorMessage('No zone specified for instance creation');
             return false;
         }
 
+        console.log(`Using zone: ${targetZone}`);
+
         try {
+            // Check if instance already exists to avoid duplicate creation
+            console.log(`GCE Service: Checking if instance ${name} already exists in zone ${targetZone}...`);
+            const existingInstance = await this.getInstance(name, targetZone);
+            if (existingInstance) {
+                console.log(`GCE Service: Instance ${name} already exists with status ${existingInstance.status}`);
+                vscode.window.showWarningMessage(
+                    `VM instance "${name}" already exists with status ${existingInstance.status}. Use the refresh button to update the view.`
+                );
+                return false;
+            }
+            console.log(`GCE Service: No existing instance found for ${name}, proceeding with creation...`);
+
             // Build the instance configuration matching gcloud command in gcli file
             const instanceConfig: any = {
                 name: name,
@@ -461,10 +519,19 @@ export class GCEService {
             };
 
             console.log('=== GCE Service: createInstance called ===');
-            console.log('Parameters:', JSON.stringify(createParams, null, 2));
+            console.log('VM Name:', name);
+            console.log('Disk Name:', diskName);
+            console.log('Machine Type:', machineType);
+            console.log('Zone:', targetZone);
+            console.log('GPU Type:', gpuType);
+            console.log('GPU Count:', gpuCount);
+            console.log('Max Run Duration:', maxRunDuration);
+            console.log('Full Parameters:', JSON.stringify(createParams, null, 2));
             console.log('==========================================');
 
             const [operation] = await this.instancesClient.insert(createParams);
+
+            console.log('Insert operation initiated:', operation?.name || 'no operation name');
 
             // Wait for operation to complete
             if (operation && operation.name && this.operationsClient) {
@@ -538,6 +605,48 @@ export class GCEService {
             return true;
         } catch (error) {
             vscode.window.showErrorMessage(`Failed to stop instance ${name}: ${error}`);
+            return false;
+        }
+    }
+
+    /**
+     * Set max run duration on a running instance
+     * @param maxRunDuration - Duration string like "2h", "30m", etc. Empty/null to clear
+     */
+    async setMaxRunDuration(name: string, maxRunDuration: string | null, zone?: string): Promise<boolean> {
+        if (!this.isInitialized() || !this.instancesClient || !this.projectId) {
+            console.error('GCE Service: Cannot set max run duration - service not initialized');
+            return false;
+        }
+
+        const targetZone = zone || this.defaultZone;
+        if (!targetZone) {
+            console.error('GCE Service: No zone specified');
+            return false;
+        }
+
+        try {
+            const { exec } = require('child_process');
+            const { promisify } = require('util');
+            const execPromise = promisify(exec);
+
+            let command: string;
+            if (maxRunDuration && maxRunDuration.trim() !== '') {
+                // Set the max run duration
+                command = `gcloud compute instances set-scheduling "${name}" --zone="${targetZone}" --project="${this.projectId}" --max-run-duration="${maxRunDuration}"`;
+                console.log(`GCE Service: Setting max run duration to ${maxRunDuration} for ${name}`);
+            } else {
+                // Clear the max run duration
+                command = `gcloud compute instances set-scheduling "${name}" --zone="${targetZone}" --project="${this.projectId}" --clear-max-run-duration`;
+                console.log(`GCE Service: Clearing max run duration for ${name}`);
+            }
+
+            await execPromise(command);
+            console.log(`GCE Service: Successfully updated max run duration for ${name}`);
+            return true;
+        } catch (error) {
+            console.error(`GCE Service: Failed to set max run duration for ${name}:`, error);
+            vscode.window.showErrorMessage(`Failed to update max run duration for ${name}: ${error}`);
             return false;
         }
     }

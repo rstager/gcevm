@@ -4,6 +4,7 @@ export interface MachineTemplate {
     machineType: string;
     gpuType?: string;
     gpuCount?: number;
+    maxRunDuration?: string; // Format: "2h", "30m", "1d2h30m", etc. Empty = no limit
 }
 
 // Helper function to generate template name from fields
@@ -165,6 +166,9 @@ export class TemplateItem extends vscode.TreeItem {
         }
         if (this.template.gpuType) {
             details.push(new TemplateDetailItem('GPU Type', this.template.gpuType));
+        }
+        if (this.template.maxRunDuration) {
+            details.push(new TemplateDetailItem('Max Run Duration', this.template.maxRunDuration));
         }
 
         return details;
